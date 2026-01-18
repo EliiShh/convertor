@@ -1,0 +1,61 @@
+# =============================================================================
+# Docker Compose for Local Testing
+# =============================================================================
+# 
+# Usage:
+#   docker-compose up --build
+#
+# Test with curl:
+#   curl http://localhost:8000/health
+#   curl -X POST http://localhost:8000/convert -H "Content-Type: application/json" \
+#     -d '{"input_path": "/mnt/input/your_image.tif"}'
+#   curl http://localhost:8000/jobs/{job_id}
+#
+# View output files:
+#   ls ./output/
+# =============================================================================
+
+services:
+  converter:
+    build: .
+    container_name: gdal-converter-test
+    ports:
+      - "8000:8000"
+    
+    environment:
+      # Enable test mode - skip upload, keep output file
+      SKIP_UPLOAD: "true"
+      KEEP_OUTPUT: "true"
+      OUTPUT_DIR: "/mnt/output"
+      
+      # Reduce resources for local testing
+      MAX_CONCURRENT_JOBS: "1"
+      GDAL_CACHEMAX: "1024"
+      GDAL_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+      
+      # Logging
+      LOG_LEVEL: "DEBUG"
+    
+    volumes:
+      # Mount your local folder with test images (read-only)
+      - ./input:/mnt/input:ro
+      
+      # Mount output folder to see results
+      - ./output:/mnt/output
+      
+      # Temp storage for conversion
+      - converter-temp:/tmp/conversions
+    
+    # Resource limits for local testing
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+        reservations:
+          cpus: '2'
+          memory: 4G
+
+volumes:
+  converter-temp:
