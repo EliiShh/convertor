@@ -1,221 +1,129 @@
-# =============================================================================
-# Kubernetes Deployment for GDAL JP2 Conversion Service
-# =============================================================================
-
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: gdal-jp2-converter
+  name: gdal-converter-csharp
   labels:
-    app: gdal-jp2-converter
-    component: image-conversion
+    app: gdal-converter
+    runtime: dotnet6-kakadu
 spec:
-  # Start with 2 replicas, scale based on load
   replicas: 2
-  
   selector:
     matchLabels:
-      app: gdal-jp2-converter
-  
-  # Rolling update strategy
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
-  
+      app: gdal-converter
   template:
     metadata:
       labels:
-        app: gdal-jp2-converter
+        app: gdal-converter
+        runtime: dotnet6-kakadu
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8000"
+        prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
-    
     spec:
-      # Security context
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        fsGroup: 1000
-      
-      # Termination grace period for in-flight conversions
-      terminationGracePeriodSeconds: 300
-      
       containers:
-        - name: converter
-          image: gdal-jp2-converter:1.0.0
-          imagePullPolicy: IfNotPresent
-          
+        - name: gdal-converter
+          # IMPORTANT: Replace with your actual image
+          image: your-registry/gdal-converter-csharp:latest
           ports:
-            - name: http
-              containerPort: 8000
-              protocol: TCP
+            - containerPort: 8080
+              name: http
           
-          # =================================================================
-          # Resource Limits - Critical for performance
-          # =================================================================
-          # Recommended formula:
-          #   max_concurrent_jobs = floor(cpu_limit / 4)
-          #   memory = 8GB base + 4GB per concurrent job
-          # 
-          # These defaults support 2 concurrent jobs per pod
-          # =================================================================
+          env:
+            # GDAL Performance
+            - name: GDAL_CACHEMAX
+              value: "4096"
+            - name: GDAL_NUM_THREADS
+              value: "ALL_CPUS"
+            - name: VSI_CACHE
+              value: "TRUE"
+            - name: VSI_CACHE_SIZE
+              value: "268435456"
+            - name: GDAL_SWATH_SIZE
+              value: "268435456"
+            
+            # Conversion settings
+            - name: Conversion__TempDir
+              value: "/tmp/conversions"
+            - name: Conversion__MaxConcurrentJobs
+              value: "2"
+            - name: Conversion__TimeoutSeconds
+              value: "7200"
+            
+            # JP2 settings (lossless)
+            - name: Jp2__Quality
+              value: "100"
+            - name: Jp2__Reversible
+              value: "true"
+            - name: Jp2__UseLazyCoding
+              value: "true"
+            
+            # Upload settings
+            - name: Upload__DownstreamUrl
+              valueFrom:
+                configMapKeyRef:
+                  name: gdal-converter-config
+                  key: downstream-url
+          
           resources:
             requests:
-              cpu: "4"
-              memory: "16Gi"
+              memory: "8Gi"
+              cpu: "2"
             limits:
-              cpu: "8"
-              memory: "32Gi"
+              memory: "16Gi"
+              cpu: "4"
           
-          # Environment from ConfigMap
-          envFrom:
-            - configMapRef:
-                name: gdal-jp2-converter-config
-          
-          # Volume mounts
           volumeMounts:
-            # Input data (read-only PVC mount)
             - name: input-data
-              mountPath: /mnt/data/input
+              mountPath: /data/input
               readOnly: true
-            
-            # Temporary storage for conversions (local SSD!)
             - name: temp-storage
               mountPath: /tmp/conversions
           
-          # Health checks
           livenessProbe:
             httpGet:
               path: /health
-              port: http
+              port: 8080
             initialDelaySeconds: 10
             periodSeconds: 30
-            timeoutSeconds: 10
-            failureThreshold: 3
+            timeoutSeconds: 5
           
           readinessProbe:
             httpGet:
               path: /ready
-              port: http
+              port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 3
-          
-          # Startup probe for slow container starts
-          startupProbe:
-            httpGet:
-              path: /health
-              port: http
-            initialDelaySeconds: 5
-            periodSeconds: 5
-            timeoutSeconds: 5
-            failureThreshold: 30
-          
-          # Security context
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: false
-            capabilities:
-              drop:
-                - ALL
+            timeoutSeconds: 3
       
-      # =================================================================
-      # Volumes
-      # =================================================================
       volumes:
-        # Input data volume (PVC - can be NFS for read-only input)
         - name: input-data
           persistentVolumeClaim:
-            claimName: conversion-input-pvc
-        
-        # Temporary storage - MUST be local SSD!
-        # Option 1: emptyDir (uses node's local storage)
-        # Option 2: emptyDir with medium: Memory (RAM disk, fastest but limited)
+            claimName: gdal-input-pvc
         - name: temp-storage
           emptyDir:
-            # Uncomment for RAM disk (faster but limited by memory):
-            # medium: Memory
-            
-            # Size limit (should accommodate largest expected output)
-            # JP2 at quality=25 is typically 10-20% of input size
-            sizeLimit: 50Gi
-      
-      # Node affinity for SSD-backed nodes (optional)
-      # affinity:
-      #   nodeAffinity:
-      #     preferredDuringSchedulingIgnoredDuringExecution:
-      #       - weight: 100
-      #         preference:
-      #           matchExpressions:
-      #             - key: node.kubernetes.io/instance-type
-      #               operator: In
-      #               values:
-      #                 - n2-standard-8  # GCP machine type with local SSD
-      
-      # Topology spread for high availability
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels:
-              app: gdal-jp2-converter
+            medium: Memory
+            sizeLimit: 20Gi
 
 ---
-# =============================================================================
-# Horizontal Pod Autoscaler
-# =============================================================================
-
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+apiVersion: v1
+kind: Service
 metadata:
-  name: gdal-jp2-converter-hpa
+  name: gdal-converter-csharp
+  labels:
+    app: gdal-converter
 spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: gdal-jp2-converter
-  
-  minReplicas: 2
-  maxReplicas: 10
-  
-  metrics:
-    # Scale based on CPU utilization
-    - type: Resource
-      resource:
-        name: cpu
-        target:
-          type: Utilization
-          averageUtilization: 70
-    
-    # Scale based on custom metric (active conversions)
-    # Requires Prometheus adapter
-    # - type: Pods
-    #   pods:
-    #     metric:
-    #       name: active_conversions
-    #     target:
-    #       type: AverageValue
-    #       averageValue: 1.5
-  
-  behavior:
-    scaleDown:
-      stabilizationWindowSeconds: 300
-      policies:
-        - type: Percent
-          value: 25
-          periodSeconds: 60
-    scaleUp:
-      stabilizationWindowSeconds: 0
-      policies:
-        - type: Percent
-          value: 100
-          periodSeconds: 15
-        - type: Pods
-          value: 2
-          periodSeconds: 15
-      selectPolicy: Max
+  selector:
+    app: gdal-converter
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+  type: ClusterIP
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gdal-converter-config
+data:
+  downstream-url: "http://downstream-service/upload"

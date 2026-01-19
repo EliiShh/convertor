@@ -1,0 +1,3 @@
+﻿<Project>
+  <Import Project="..\build\ConvertorGDAL.Api.props" />
+</Project>

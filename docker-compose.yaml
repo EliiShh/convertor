@@ -1,61 +1,64 @@
-# =============================================================================
-# Docker Compose for Local Testing
-# =============================================================================
-# 
-# Usage:
-#   docker-compose up --build
-#
-# Test with curl:
-#   curl http://localhost:8000/health
-#   curl -X POST http://localhost:8000/convert -H "Content-Type: application/json" \
-#     -d '{"input_path": "/mnt/input/your_image.tif"}'
-#   curl http://localhost:8000/jobs/{job_id}
-#
-# View output files:
-#   ls ./output/
-# =============================================================================
+version: '3.8'
 
 services:
-  converter:
-    build: .
-    container_name: gdal-converter-test
+  gdal-converter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gdal-jp2-converter-csharp:latest
+    container_name: gdal-converter-csharp
     ports:
-      - "8000:8000"
-    
+      - "8080:8080"
+    volumes:
+      # Mount input/output directories
+      - ./input:/data/input:ro
+      - ./output:/data/output
+      # Mount temp directory (use tmpfs for speed if enough RAM)
+      - conversion_temp:/tmp/conversions
     environment:
-      # Enable test mode - skip upload, keep output file
-      SKIP_UPLOAD: "true"
-      KEEP_OUTPUT: "true"
-      OUTPUT_DIR: "/mnt/output"
+      # GDAL Performance
+      - GDAL_CACHEMAX=4096
+      - GDAL_NUM_THREADS=ALL_CPUS
+      - VSI_CACHE=TRUE
+      - VSI_CACHE_SIZE=268435456
       
-      # Reduce resources for local testing
-      MAX_CONCURRENT_JOBS: "1"
-      GDAL_CACHEMAX: "1024"
-      GDAL_NUM_THREADS: "2"
-      OMP_NUM_THREADS: "2"
+      # Conversion settings
+      - Conversion__TempDir=/tmp/conversions
+      - Conversion__OutputDir=/data/output
+      - Conversion__MaxConcurrentJobs=2
+      - Conversion__SkipUpload=true
+      - Conversion__KeepOutput=true
+      
+      # JP2 settings (lossless max speed)
+      - Jp2__Quality=100
+      - Jp2__Reversible=true
+      - Jp2__BlockXSize=1024
+      - Jp2__BlockYSize=1024
+      - Jp2__UseLazyCoding=true
       
       # Logging
-      LOG_LEVEL: "DEBUG"
+      - Logging__LogLevel__Default=Information
     
-    volumes:
-      # Mount your local folder with test images (read-only)
-      - ./input:/mnt/input:ro
-      
-      # Mount output folder to see results
-      - ./output:/mnt/output
-      
-      # Temp storage for conversion
-      - converter-temp:/tmp/conversions
-    
-    # Resource limits for local testing
     deploy:
       resources:
         limits:
           cpus: '4'
-          memory: 8G
+          memory: 16G
         reservations:
           cpus: '2'
-          memory: 4G
+          memory: 8G
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
 volumes:
-  converter-temp:
+  conversion_temp:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=20g,mode=1777

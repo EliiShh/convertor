@@ -1,106 +1,71 @@
-# =============================================================================
-# High-Performance GDAL JP2 Conversion Service
-# Optimized for 5-40GB raster images
-# =============================================================================
+# ==============================================================================
+# GDAL JP2 Conversion Service - .NET 6 + Kakadu
+# ==============================================================================
+# Stage 1: Build the .NET application
+FROM mcr.microsoft.com/dotnet/sdk:6.0 AS build
+WORKDIR /src
 
+# Copy project files
+COPY src/ConvertorGDAL.Api/ConvertorGDAL.Api.csproj ./ConvertorGDAL.Api/
+RUN dotnet restore ConvertorGDAL.Api/ConvertorGDAL.Api.csproj
 
-# Use official GDAL image with full drivers (includes OpenJPEG JP2)
-FROM ghcr.io/osgeo/gdal:ubuntu-full-3.8.4
+# Copy source and build
+COPY src/ConvertorGDAL.Api/ ./ConvertorGDAL.Api/
+RUN dotnet publish ConvertorGDAL.Api/ConvertorGDAL.Api.csproj -c Release -o /app --no-restore
 
-# Build arguments for configuration
-ARG PYTHON_VERSION=3.11
-ARG DEBIAN_FRONTEND=noninteractive
+# ==============================================================================
+# Stage 2: Runtime with your GDAL+Kakadu base image
+# ==============================================================================
+# IMPORTANT: Replace with your actual GDAL+Kakadu image
+# FROM your-registry/gdal3.4.0-dotnet6-kakadu6:latest
+FROM mcr.microsoft.com/dotnet/aspnet:6.0 AS runtime
 
-# Labels
-LABEL maintainer="ops@example.com" \
-      description="High-performance GDAL JP2 conversion microservice" \
-      version="1.0.0"
+# Install GDAL (for demo - your image should already have GDAL+Kakadu)
+# Uncomment below if using the demo aspnet:6.0 image
+# RUN apt-get update && apt-get install -y --no-install-recommends \
+#     libgdal-dev \
+#     && rm -rf /var/lib/apt/lists/*
 
-# -----------------------------------------------------------------------------
-# System Dependencies
-# -----------------------------------------------------------------------------
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    python${PYTHON_VERSION} \
-    python${PYTHON_VERSION}-venv \
-    python3-pip \
-    # Performance monitoring tools (optional, useful for debugging)
-    procps \
-    htop \
-    # Cleanup
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
-# Set Python 3.11 as default
-RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTHON_VERSION} 1 \
-    && update-alternatives --install /usr/bin/python python /usr/bin/python${PYTHON_VERSION} 1
-
-# -----------------------------------------------------------------------------
-# Python Application Setup
-# -----------------------------------------------------------------------------
 WORKDIR /app
 
-# Create non-root user for security
-RUN groupadd -r converter && useradd -r -g converter converter
+# Copy built application
+COPY --from=build /app .
 
-# Copy requirements first for layer caching
-COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+# Create temp directories
+RUN mkdir -p /tmp/conversions /tmp/output
 
-# Copy application code
-COPY app/ ./app/
+# Environment variables
+ENV ASPNETCORE_URLS=http://+:8080
+ENV ASPNETCORE_ENVIRONMENT=Production
 
-# Create temp directory structure
-RUN mkdir -p /tmp/conversions && chown -R converter:converter /tmp/conversions
-
-# -----------------------------------------------------------------------------
-# GDAL Performance Tuning (defaults, overridable via env)
-# -----------------------------------------------------------------------------
-# Cache size in MB - set to ~25% of available RAM
+# GDAL configuration
 ENV GDAL_CACHEMAX=4096
-
-# Number of threads for GDAL operations
 ENV GDAL_NUM_THREADS=ALL_CPUS
-
-# OpenMP threads (used by OpenJPEG)
-ENV OMP_NUM_THREADS=4
-
-# VSI cache for input file buffering
 ENV VSI_CACHE=TRUE
 ENV VSI_CACHE_SIZE=268435456
-
-# JP2OpenJPEG driver optimizations
-ENV GDAL_JP2OPENJPEG_BLOCK_READ_WRITE=YES
-
-# Disable PAM (.aux.xml) file creation
+ENV GDAL_SWATH_SIZE=268435456
+ENV GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR
+ENV CPL_VSIL_USE_TEMP_FILE_FOR_RANDOM_WRITE=YES
+ENV GTIFF_DIRECT_IO=YES
 ENV GDAL_PAM_ENABLED=NO
 
-# Disable config file reading for faster startup
-ENV GDAL_DRIVER_PATH=disable
+# Conversion settings
+ENV Conversion__TempDir=/tmp/conversions
+ENV Conversion__OutputDir=/tmp/output
+ENV Conversion__MaxConcurrentJobs=2
+ENV Conversion__TimeoutSeconds=7200
 
-# Python optimizations
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-
-# -----------------------------------------------------------------------------
-# Runtime Configuration
-# -----------------------------------------------------------------------------
-# Application settings
-ENV TEMP_DIR=/tmp/conversions
-ENV MAX_CONCURRENT_JOBS=2
-ENV UPLOAD_TIMEOUT_SECONDS=3600
-ENV UPLOAD_RETRY_COUNT=3
-ENV UPLOAD_CHUNK_SIZE_BYTES=8388608
-
-# Switch to non-root user
-USER converter
+# JP2 settings (lossless)
+ENV Jp2__Quality=100
+ENV Jp2__Reversible=true
+ENV Jp2__BlockXSize=1024
+ENV Jp2__BlockYSize=1024
+ENV Jp2__UseLazyCoding=true
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+    CMD curl -f http://localhost:8080/health || exit 1
 
-# Expose port
-EXPOSE 8000
+EXPOSE 8080
 
-# Run with uvicorn
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+ENTRYPOINT ["dotnet", "ConvertorGDAL.Api.dll"]
