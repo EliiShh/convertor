@@ -3,6 +3,7 @@
 # Optimized for 5-40GB raster images
 # =============================================================================
 
+
 # Use official GDAL image with full drivers (includes OpenJPEG JP2)
 FROM ghcr.io/osgeo/gdal:ubuntu-full-3.8.4
 
