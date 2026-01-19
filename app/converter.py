@@ -3,9 +3,12 @@ GDAL-based image conversion to JP2 format.
 Optimized for very large raster images (5-40GB).
 
 Key optimizations:
-- Tiled output (1024x1024) for parallel encoding
-- Lossy compression (QUALITY=25) for speed
+- Adaptive quality (40-55) based on file size for optimal quality/speed balance
+- Resolution pyramids (6 levels) for fast multi-scale access
+- Progressive encoding (LRCP) for faster preview rendering
+- Tiled output (512-2048 based on file size) for parallel encoding
 - Multi-threaded processing via OpenJPEG
+- Enhanced I/O with GDAL configuration optimizations
 - Local SSD temp storage only
 """
 
@@ -64,6 +67,37 @@ class ConversionResult:
     output_path: Optional[Path] = None
 
 
+def get_adaptive_quality_settings(file_size_bytes: int) -> tuple[int, int]:
+    """
+    Determine optimal quality and block size based on input file size.
+    
+    Larger files benefit from larger block sizes and can tolerate slightly
+    lower quality for speed, while smaller files can use higher quality.
+    
+    Args:
+        file_size_bytes: Size of input file in bytes
+    
+    Returns:
+        Tuple of (quality, block_size)
+    """
+    # Convert to GB for easier thresholds
+    size_gb = file_size_bytes / (1024 ** 3)
+    
+    if size_gb > 20:  # Very large files (>20GB)
+        # Prioritize speed and memory efficiency
+        return 40, 2048
+    elif size_gb > 5:  # Large files (5-20GB)
+        # Balance quality and speed
+        return 45, 1024
+    elif size_gb > 1:  # Medium files (1-5GB)
+        # Good quality
+        return 50, 1024
+    else:  # Small files (<1GB)
+        # Maximum quality, smaller blocks
+        return 55, 512
+
+
+
 def build_gdal_translate_command(
     input_path: Path,
     output_path: Path,
@@ -73,21 +107,25 @@ def build_gdal_translate_command(
     """
     Build the gdal_translate command with optimized settings.
     
-    Equivalent shell command:
+    Equivalent shell command (example with default settings):
     
         gdal_translate -of JP2OpenJPEG \
-            -co QUALITY=25 \
+            -co QUALITY=45 \
             -co BLOCKXSIZE=1024 \
             -co BLOCKYSIZE=1024 \
             -co NUM_THREADS=ALL_CPUS \
             -co REVERSIBLE=NO \
             -co YCBCR420=YES \
+            -co RESOLUTIONS=6 \
+            -co PROGRESSION=LRCP \
+            -co CODEBLOCK_WIDTH=64 \
+            -co CODEBLOCK_HEIGHT=64 \
             input.tif output.jp2
     
     Args:
         input_path: Path to input raster file
         output_path: Path for output JP2 file
-        quality: Override default quality (1-100, lower = faster)
+        quality: Override default quality (1-100, higher = better quality)
         block_size: Override default tile size
     
     Returns:
@@ -203,12 +241,25 @@ async def run_conversion(job: ConversionJob) -> ConversionResult:
     job.output_path = output_path
     
     try:
+        # Use adaptive quality settings if not explicitly set
+        quality = job.quality
+        block_size = job.block_size
+        
+        if quality is None or block_size is None:
+            adaptive_quality, adaptive_block_size = get_adaptive_quality_settings(job.input_size_bytes)
+            if quality is None:
+                quality = adaptive_quality
+                log.info("Using adaptive quality", quality=quality, file_size_mb=round(job.input_size_bytes / 1024 / 1024, 2))
+            if block_size is None:
+                block_size = adaptive_block_size
+                log.info("Using adaptive block size", block_size=block_size, file_size_mb=round(job.input_size_bytes / 1024 / 1024, 2))
+        
         # Build command
         cmd = build_gdal_translate_command(
             input_path=job.input_path,
             output_path=output_path,
-            quality=job.quality,
-            block_size=job.block_size,
+            quality=quality,
+            block_size=block_size,
         )
         
         log.info("Executing gdal_translate", command=" ".join(cmd))

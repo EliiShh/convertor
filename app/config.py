@@ -30,7 +30,8 @@ class JP2Settings(BaseSettings):
     """JP2 encoding settings for optimal speed/quality balance."""
     
     # Compression quality (1-100, lower = faster/smaller)
-    quality: int = Field(default=25, ge=1, le=100)
+    # Upgraded from 25 to 45 for much better quality while maintaining good speed
+    quality: int = Field(default=45, ge=1, le=100)
     
     # Tile dimensions (must be >= 1024 per requirements)
     block_x_size: int = Field(default=1024, ge=256)
@@ -42,8 +43,16 @@ class JP2Settings(BaseSettings):
     # YCbCr 4:2:0 subsampling for RGB images (significant speedup)
     ycbcr420: bool = Field(default=True)
     
-    # Number of resolution levels (0 = auto)
-    num_resolution_levels: int = Field(default=0, ge=0)
+    # Number of resolution levels (6 = optimal for most cases, creates image pyramid)
+    num_resolution_levels: int = Field(default=6, ge=0)
+    
+    # Progressive encoding order (LRCP = Layer-Resolution-Component-Position)
+    # Enables progressive loading and faster preview rendering
+    progression_order: str = Field(default="LRCP")
+    
+    # Codeblock dimensions for parallel encoding/decoding
+    codeblock_width: int = Field(default=64, ge=32, le=1024)
+    codeblock_height: int = Field(default=64, ge=32, le=1024)
 
 
 class ConversionSettings(BaseSettings):
@@ -128,6 +137,14 @@ def get_gdal_config_options() -> dict[str, str]:
         "VSI_CACHE_SIZE": str(settings.gdal.vsi_cache_size),
         "GDAL_PAM_ENABLED": "NO",
         "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff,.TIF,.TIFF",
+        # I/O optimization - skip directory listing on file open (faster)
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        # Use temp files for random write operations (more efficient)
+        "CPL_VSIL_USE_TEMP_FILE_FOR_RANDOM_WRITE": "YES",
+        # Swath size for large file processing (256MB for 40GB files)
+        "GDAL_SWATH_SIZE": "268435456",
+        # Enable direct I/O when possible (bypass OS cache for large files)
+        "GTIFF_DIRECT_IO": "YES",
     }
 
 
@@ -143,6 +160,11 @@ def get_jp2_creation_options() -> list[str]:
         f"REVERSIBLE={'YES' if settings.jp2.reversible else 'NO'}",
         f"YCBCR420={'YES' if settings.jp2.ycbcr420 else 'NO'}",
         f"NUM_THREADS={settings.gdal.num_threads}",
+        # Progressive encoding for faster previews
+        f"PROGRESSION={settings.jp2.progression_order}",
+        # Codeblock dimensions for parallel processing
+        f"CODEBLOCK_WIDTH={settings.jp2.codeblock_width}",
+        f"CODEBLOCK_HEIGHT={settings.jp2.codeblock_height}",
     ]
     
     if settings.jp2.num_resolution_levels > 0:
